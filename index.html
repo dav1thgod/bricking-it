@@ -384,6 +384,10 @@ const TUNE={
   panicDecay:1.6, panicHold:3.2, panicTime:9, panicExtend:.55,
   goldBonus:3,
   power:{hat:0,slow:6.5,double:9,tiny:7,brew:10,magnet:10,sense:12,clear:0},
+  /* FAIR PLAY. "Heat" is the one dial behind the difficulty: [seconds, heat], smooth in between and never a jump.
+     Everything a player feels hangs off it: fall speed, spacing, how often bricks are aimed, how much time and room an escape must leave. */
+  heat:[[0,0],[12,.05],[25,.15],[55,.32],[90,.48],[130,.64],[180,.8],[260,1],[500,1.6]],
+  fair:{react:[.5,.25],legs:[.48,.74],room:[7,3],pad:[9,0],air:[3,12],aimed:[.4,1],hatEvery:[38,70],trap:.7},
   stages:[
     {t:0,  name:'WARMING UP',       env:'site',   mult:1},
     {t:25, name:'GETTING DICEY',    env:'roof',   mult:1.25},
@@ -524,9 +528,9 @@ class Sim{
     this.panic=0; this.panicT=0; this.panicIdle=0; this.pure=false; this.pureCount=0;
     this.pw={}; this.hats=this.mode.hats||0; this.hs=1; this.powersTaken=0; this.goldDodges=0; this.pigeons=0; this.mugs=0; this.hatsLost=0; this.popped=0; this.touching=false;
     this.stage=-1; this.wind=0; this.windT=0; this.rain=0; this.still=0; this.travel=0;
-    this.cause=null; this.evtSeen=[]; this.perks={}; this.wraps=0; this.nextBox=10; this.boxN=0;
+    this.cause=null; this.evtSeen=[]; this.perks={}; this.wraps=0; this.nextBox=10; this.boxN=0; this.saves=0; this.hatAt=-60;
     this.dir=new Director(this);
-    this.nextItem=9+this.irng.r(0,5); this.nextCoin=4; this.nextPigeon=22+this.irng.r(0,30); this.nextRoll=70+this.irng.r(0,60);
+    this.nextItem=5.5+this.irng.r(0,1.5); this.nextCoin=4; this.nextPigeon=22+this.irng.r(0,30); this.nextRoll=70+this.irng.r(0,60);
     this.setStage();
   }
   emit(e,d){this.events.push(Object.assign({e},d));}
@@ -551,6 +555,7 @@ class Sim{
     this.movePlayer(axis,dt);
     this.setStage();
     this.dir.step();
+    if(this.tick%12===0&&this.p.inv<=0){const h=this.dir.rescue();if(h){this.saves++;this.hz=this.hz.filter(q=>q!==h&&q.parent!==h);this.emit('rescue',{h});}}
     this.moveHazards(false);
     if(this.over)return;
     this.moveItems(wdt,dt);
@@ -748,7 +753,7 @@ class Sim{
       if(this.irng.chance(.3)){ // a trail: five coins drifting down along a curve
         const k=this.irng.chance(.5)?1:-1,sh=this.irng.i(3),x0=clamp(cx,90,310);for(let i=0;i<5;i++)this.addItem('coin',x0+(sh===0?dsin(i*1.05)*46*k:sh===1?(i-2)*32*k:(2-Math.abs(i-2))*30*k),{val:i===4?20:2,lift:i*30});
       }else this.addItem('coin',cx,{val:v});}
-    if(this.wt>this.nextItem){this.nextItem=this.wt+this.irng.r(13,20);this.addItem('power',this.irng.r(40,FW-40),{power:this.rollPower(),vy:105});}
+    if(this.wt>this.nextItem){this.nextItem=this.wt+this.irng.r(13,20);let x=this.irng.r(40,FW-40);if(this.hatAt<0&&!this.mode.blind)x=clamp(this.p.x+(this.p.x>200?-1:1)*this.irng.r(34,60),40,FW-40);const roll=this.rollPower(),due=!this.hats&&this.wt-this.hatAt>this.dir.k('hatEvery'),id=due?'hat':roll;if(id==='hat')this.hatAt=this.wt;this.addItem('power',x,{power:id,vy:105}); /* nobody goes long without the chance of a hard hat */}
     if(this.wt>this.nextBox){this.nextBox=1e9;this.boxN++;const ids=this.irng.shuffle(Object.keys(PERKS)).filter(k=>!this.perks[k]).slice(0,2);ids.forEach((id,i)=>this.addItem('box',ids.length<2?200:i?308:92,{perk:id,vy:190,pair:this.boxN}));if(ids.length)this.emit('boxes');}
     if(this.wt>this.nextRoll){this.nextRoll=this.wt+this.irng.r(90,150);this.addItem('roll',this.irng.r(40,FW-40),{vy:95,val:100});}
     if(this.wt>this.nextPigeon){this.nextPigeon=this.wt+this.irng.r(45,90);const s=this.irng.chance(.5)?1:-1;
@@ -800,17 +805,17 @@ class Sim{
 /* THE PANIC DIRECTOR. Composes waves, then proves each pattern is escapable before it is committed.
    Committed hazards are never altered afterwards. */
 const WAVE=[['calm',.12,3.6],['prep',.34,4.6],['escalate',.58,6.4],['danger',.8,6],['climax',1,5.4],['recovery',.02,2.8]];
-const UNLOCK=[['normal',0,0],['golden',0,8],['ghost',0,13],['warn',0,17],
-  ['fast',1,0],['heavy',1,8],['cracked',1,17],['slam',2,2],['split',2,13],['chaos',3,2],['hunter',3,14],['odd',4,2]];
+const UNLOCK=[['normal',0,0],['golden',0,12],['ghost',0,19],['warn',1,2],
+  ['fast',1,11],['heavy',1,20],['cracked',2,2],['slam',2,11],['split',2,22],['chaos',3,2],['hunter',3,16],['odd',4,2]];
 const CELL=4, NC=FW/CELL, STEP=1/30, SEAM=4, WR=c=>c<0?c+NC:c>=NC?c-NC:c;
 /* pattern: gen(d,s,x,I) → spec list. s=stage, x=aim, I=intensity */
 const PATTERNS=[
   {id:'single',min:0,max:2,w:3,gen:(d,s,x)=>[['normal',x]]},
   {id:'pair',min:0,max:3,w:3,gen:(d,s,x)=>[['normal',x],['normal',x+(x>200?-1:1)*d.r.r(62,110),d.r.r(.1,.35)]]},
   {id:'delayed',min:0,w:2.6,gen:(d,s,x)=>{const k=d.r.chance(.5)?1:-1;return[['normal',x],['normal',x+k*58,.42],['normal',x+k*(s>1?116:0),s>1?.8:.9]];}},
-  {id:'altwall',min:0,w:1.6,need:.4,gen:(d,s)=>{const L=d.r.chance(.5),n=s>1?3:3,o=[],f=k=>L?k:FW-k;for(let i=0;i<n;i++)o.push(['normal',f(30+i*60),i*.05,{var:1}]);for(let i=0;i<n;i++)o.push(['normal',f(FW-30-i*60),1.15-.03*s+i*.05,{var:1}]);return o;}},
+  {id:'altwall',min:0,w:1.6,need:.4,gen:(d,s)=>{const L=d.r.chance(.5),n=s>1?3:3,o=[],f=k=>L?k:FW-k;for(let i=0;i<n;i++)o.push(['normal',f(30+i*60),i*.05,{var:1}]);for(let i=0;i<n;i++)o.push(['normal',f(FW-30-i*60),lerp(1.6,1,sat(d.heat))+i*.05,{var:1}]);return o;}},
   {id:'gap',min:0,w:2,need:.45,gen:(d,s,x,I)=>{const rows=s<1?1:s<3?2:3,o=[];let g=clamp(x+d.r.r(-70,70),60,FW-60);const gw=lerp(118,82,sat(s/5*.7+I*.3));
-     for(let r=0;r<rows;r++){for(let k=0;k<7;k++){const bx=28+k*57.3;if(Math.abs(bx-g)>gw/2+16)o.push(['normal',bx,r*(1.12-.05*s)+Math.abs(bx-g)*.0006,{var:1,k:1,exact:1}]);}g=clamp(g+(g>200?-1:1)*d.r.r(50,120),58,FW-58);}return o;}},
+     for(let r=0;r<rows;r++){for(let k=0;k<7;k++){const bx=28+k*57.3;if(Math.abs(bx-g)>gw/2+16)o.push(['normal',bx,r*lerp(1.4,.94,sat(d.heat))+Math.abs(bx-g)*.0006,{var:1,k:1,exact:1}]);}g=clamp(g+(g>200?-1:1)*d.r.r(50,120),58,FW-58);}return o;}},
   {id:'cascade',min:0,w:2.2,need:.3,gen:(d,s)=>{const L=d.r.chance(.5),n=5,st=.2-.012*s,o=[];for(let i=0;i<n;i++){const px=34+i*62;o.push([s>1&&i===n-1?'cracked':'normal',L?px:FW-px,i*st,{exact:1}]);}return o;}},
   {id:'warntrio',min:1,use:'warn',w:1.7,gen:(d,s,x)=>{const a=clamp(x,70,330),b=a>200?a-d.r.r(120,180):a+d.r.r(120,180);const o=[['warn',a],['warn',b,.4]];if(s>2)o.push(['normal',(a+b)/2,1.25]);return o;}},
   {id:'fast3',min:1,use:'fast',w:2.2,gen:(d,s,x)=>{const o=[],n=s>2?4:3,k=d.r.chance(.5)?1:-1;for(let i=0;i<n;i++)o.push(['fast',x+k*i*d.r.r(30,52),i*(.42-.03*s)]);return o;}},
@@ -822,7 +827,7 @@ const PATTERNS=[
   {id:'slams',min:2,use:'slam',w:2,gen:(d,s,x)=>{const n=s>3?4:3,o=[],k=x>200?-1:1;for(let i=0;i<n;i++)o.push(['slam',x+k*i*82,i*.14,{warn:.95+i*(.3-.02*s)}]);return o;}},
   {id:'splits',min:2,use:'split',w:2,gen:(d,s,x)=>[['split',x],['split',x>200?x-150:x+150,.5]]},
   {id:'closing',min:2,use:'heavy',w:1.6,gen:(d,s,x)=>{const c=clamp(x,150,250);return[['normal',c-168,0],['normal',c+168,0],['normal',c-112,.32],['normal',c+112,.32],['heavy',c+(d.r.chance(.5)?-66:66),1]];}},
-  {id:'rotate',min:2,w:1.7,gen:(d,s)=>{const o=[],n=s>3?4:3;let safe=d.r.i(4);for(let b=0;b<n;b++){for(let l=0;l<4;l++)if(l!==safe){const cx=50+l*100;o.push(['normal',cx-24,b*(1.02-.05*s),{var:0,exact:1}],['normal',cx+24,b*(1.02-.05*s)+.04,{var:0,exact:1}]);}safe=clamp(safe+(d.r.chance(.5)?1:-1),0,3);}return o;}},
+  {id:'rotate',min:2,w:1.7,gen:(d,s)=>{const o=[],n=s>3?4:3;let safe=d.r.i(4);for(let b=0;b<n;b++){for(let l=0;l<4;l++)if(l!==safe){const cx=50+l*100;o.push(['normal',cx-24,b*lerp(1.3,.84,sat(d.heat)),{var:0,exact:1}],['normal',cx+24,b*lerp(1.3,.84,sat(d.heat))+.04,{var:0,exact:1}]);}safe=clamp(safe+(d.r.chance(.5)?1:-1),0,3);}return o;}},
   {id:'goldbait',min:0,use:'golden',w:1.1,gen:(d,s,x)=>{const g=clamp(x+(x>200?-1:1)*90,50,350);const o=[['golden',g]];if(s>0)o.push(['normal',g+58,.12],['normal',g-60,.3]);return o;}},
   {id:'scrap',min:3,use:'chaos',w:1.9,gen:(d,s,x)=>{const o=[],n=7+s;for(let i=0;i<n;i++)o.push(['chaos',i%3===0?x+d.r.r(-20,20):d.r.r(18,382),i*(.16-.008*s)]);return o;}},
   {id:'hunter',min:3,use:'hunter',w:1.5,solo:true,gen:(d,s,x)=>s>3?[['hunter',x,0,{track:1.3}],['hunter',FW-x,.0,{track:2.05}]]:[['hunter',x]]},
@@ -842,24 +847,31 @@ const EVENTS={
 };
 class Director{
   constructor(sim){this.s=sim;this.r=sim.rng;this.nextAt=1.1;this.wi=0;this.wEnd=WAVE[0][2];this.wave='calm';this.I=.12;
-    this.recent=[];this.seen={normal:1};this.nextEvt=26+this.r.r(0,8);this.evt=null;this.evtEnd=0;this.evtRecent=[];this.stats={tries:0,rejects:0,commits:0,fallback:0};
-    this.book=[];this.st=sim.mode.stage0;this.o180=0;this.cur=new Uint8Array(NC);this.nxt=new Uint8Array(NC);}
-  speed(){const s=this.s,base=[196,228,258,286,314,338][this.st]||196;return Math.min(400,base+this.o180*.22)*(s.mode.id==='hardhat'?.86:1);}
+    this.recent=[];this.seen={normal:1};this.nextEvt=29+this.r.r(0,8);this.evt=null;this.evtEnd=0;this.evtRecent=[];this.stats={tries:0,rejects:0,commits:0,fallback:0};
+    this.book=[];this.st=sim.mode.stage0;this.o180=0;this.heat=this.heatAt(TUNE.stages[this.st].t);this.cur=new Uint8Array(NC);this.nxt=new Uint8Array(NC);}
+  /* difficulty right now, 0 to 1.6. k(a,b) reads a pair from TUNE.fair at the current heat */
+  heatAt(c){const H=TUNE.heat;for(let i=1;i<H.length;i++)if(c<H[i][0])return lerp(H[i-1][1],H[i][1],(c-H[i-1][0])/(H[i][0]-H[i-1][0]));return H[H.length-1][1];}
+  k(n,at=.85){const[a,b]=TUNE.fair[n];return lerp(a,b,sat(this.heat/at));}
+  speed(){return Math.min(392,172+146*this.heat)*(this.s.mode.id==='hardhat'?.86:1);}
   unlocked(){const s=this.s,c=s.stageClock()+TUNE.stages[s.mode.stage0].t,o=[];
     for(const[t,st,dt]of UNLOCK)if(c>=TUNE.stages[st].t+dt&&!(t==='hunter'&&s.mode.blind))o.push(t);return o;}
   put(L){this.s.commit(L);if(this.s.mode.blind)this.book.push(...L);}
   aim(){ // where the pressure lands. Daily runs never look at the player, so the sequence is identical for every attempt
-    const s=this.s;if(s.mode.blind){this.bx=clamp((this.bx||200)+this.r.r(-130,130),40,360);return this.bx;}
-    return clamp(s.p.x+clamp(s.p.vx*.12,-30,30)+this.r.r(-14,14),30,FW-30);}
+    const s=this.s;if(s.mode.blind){this.bx=clamp((this.bx||200)+this.r.r(-130,130),40,360);if(s.wt<4)this.bx=this.bx<200?40+this.bx*.35:360-(400-this.bx)*.35;return this.bx;} // everyone starts in the middle, so the first few land at the sides
+    /* most early bricks land beside you, not on you. Nothing at all is aimed in the first seconds, or until you have found your feet */
+    const at=s.p.x+clamp(s.p.vx*.12,-30,30)+this.r.r(-14,14),miss=this.opening()||this.r.next()>this.k('aimed',.5),off=this.r.r(64,104)*(this.r.chance(.5)?1:-1);
+    if(!miss)return clamp(at,30,FW-30);let x=at+off;if(x<30||x>FW-30)x=at-off;return clamp(x,30,FW-30);}
+  opening(){const s=this.s;return!s.mode.blind&&(s.wt<3.4||s.travel<40&&s.wt<10);}
   /* Decisions happen at exact scheduled times, not on whichever tick notices them, so a seed always replays the same way. */
   step(){
     const s=this.s,real=s.wt;
     for(let g=0;g<4;g++){
       const e=this.evt?this.evtEnd:1e9,n=this.evt?1e9:this.nextAt,t=Math.min(this.wEnd,e,n);if(t>real)break;
-      s.wt=t;const c=s.stageClock()+TUNE.stages[s.mode.stage0].t;this.st=0;for(let i=0;i<TUNE.stages.length;i++)if(c>=TUNE.stages[i].t)this.st=i;this.o180=Math.max(0,c-180);
+      s.wt=t;const c=s.stageClock()+TUNE.stages[s.mode.stage0].t;this.st=0;for(let i=0;i<TUNE.stages.length;i++)if(c>=TUNE.stages[i].t)this.st=i;this.o180=Math.max(0,c-180);this.heat=this.heatAt(c);
+      if(this.st>(this.lst===undefined?this.st:this.lst))this.nextAt=Math.max(this.nextAt,t+1.5);this.lst=this.st; // new place: a breath to look around
       if(this.book.length)this.book=this.book.filter(h=>s.landT(h)>t);
-      if(t===this.wEnd){this.wi=(this.wi+1)%WAVE.length;const[w,I,d]=WAVE[this.wi];this.wave=w;this.wEnd=t+d*(w==='recovery'||w==='calm'?lerp(1,.62,this.st/5):lerp(.9,1.25,this.st/5));this.I=I;s.emit('wave',{w});}
-      else if(t===e){if(this.evt==='bertha'){s.score+=1000*TUNE.stages[this.st].mult;s.dropCoins(200,12);s.emit('bossDown');}s.emit('eventEnd',{id:this.evt});this.evt=null;this.nextEvt=t+this.r.r(30,46)/s.mode.evt;this.nextAt=Math.max(this.nextAt,t+.5);}
+      if(t===this.wEnd){this.wi=(this.wi+1)%WAVE.length;const[w,I,d]=WAVE[this.wi];this.wave=w;this.wEnd=t+d*(w==='recovery'||w==='calm'?lerp(1.2,.75,sat(this.heat)):lerp(.8,1.25,sat(this.heat)));this.I=I*lerp(.5,1,sat(this.heat/.7));s.emit('wave',{w});}
+      else if(t===e){if(this.evt==='bertha'){s.score+=1000*TUNE.stages[this.st].mult;s.dropCoins(200,12);s.emit('bossDown');}s.emit('eventEnd',{id:this.evt});this.evt=null;this.nextEvt=t+this.r.r(30,44)/s.mode.evt;this.nextAt=Math.max(this.nextAt,t+.5);}
       else if(!(t>this.nextEvt&&(this.wave==='recovery'||this.wave==='calm'||this.wave==='prep')&&this.tryEvent()))this.plan();
     }
     s.wt=real;
@@ -869,6 +881,8 @@ class Director{
   plan(){
     const s=this.s,st=this.st,un=this.unlocked(),I=this.I;
     if(!this.verify([])){this.nextAt=s.wt+.12;return;} // player is mid-dodge: let it resolve first
+    let up=0;for(const h of this.air)if(!h.safe&&h.type!=='half'&&s.landT(h)>s.wt)up++;if(up>=this.k('air',1)){this.nextAt=s.wt+.2;return;} // enough to look at already
+    if(s.wt<6&&st<2){const L=s.build([['normal',this.aim()]]);if(this.verify(L)){this.put(L);this.stats.commits++;this.nextAt=s.wt+1.35;}else this.nextAt=s.wt+.25;return;} // clocking on: one brick at a time
     const fresh=un.find(t=>!this.seen[t]);
     let done=null,id='';
     if(fresh&&!this.air.some(h=>tracks(h)&&!h.locked)){
@@ -892,19 +906,20 @@ class Director{
     this.put(done);this.stats.commits++;
     this.recent.unshift(id);if(this.recent.length>6)this.recent.pop();
     let span=0;for(const h of done)span=Math.max(span,(h.type==='half'?0:h.born)-s.wt);
-    const gap=lerp(1.75,.5,I)*lerp(1.12,.52,sat(st/5+this.o180/300))/s.mode.rate;
+    const gap=lerp(1.8,.6,I)*Math.max(.43,1.15-.5*this.heat)/s.mode.rate;
     this.nextAt=s.wt+span*.9+gap+(id==='intro'?.55:0)+(id==='hunter'?1.7:0);
   }
   /* time-expanded reachability over the hazards' predicted occupancy.
-     sighted: from the player's real position with a reaction allowance and only 74% of top speed.
+     sighted: from the player's real position, with human reactions and human legs: early on half a second to notice and half speed,
+     late on a quarter of a second and 74%. So a pattern is only ever used if an ordinary player could walk out of it.
      blind (daily): every currently survivable position must stay survivable. */
   verify(list,opt={}){
     const s=this.s,wt=s.wt,P=TUNE.player,all=this.air.concat(list);let end=wt+.5;
     for(const h of all){if(h.safe)continue;const t=s.landT(h);if(t>end)end=t;}
-    const N=Math.min(300,Math.ceil((end-wt)/STEP)+1),hw=P.halfW+2.5,vis=[];
+    const N=Math.min(300,Math.ceil((end-wt)/STEP)+1),hw=P.halfW+2.5,room=Math.round(this.k('room')),pad=opt.wet?0:this.k('pad');
     const occ=this.occ&&this.occ.length>=N*NC?this.occ.fill(0,0,N*NC):(this.occ=new Uint8Array(300*NC));
     for(const h of all){
-      if(h.safe)continue;const old=h.id>0,rad=(h.r||h.hw)-(h.r?1:TUNE.hazardInset)+hw-(old?2.5:0),hh=h.r||h.hh;
+      if(h.safe)continue;const old=h.id>0,rad=(h.r||h.hw)-(h.r?1:TUNE.hazardInset)+hw-(old?2.5:0)+(old||h.type==='slab'||h.type==='ball'?0:pad),hh=h.r||h.hh;
       const L=s.landT(h);
       const a=Math.max(0,Math.floor((h.t0-wt)/STEP)-1),b=Math.min(N-1,Math.ceil((L-wt)/STEP));
       for(let n=a;n<=b;n++){
@@ -919,7 +934,7 @@ class Director{
         for(let c=Math.max(l2,-SEAM);c<0&&c<=h2;c++)occ[n*NC+c+NC]=1;for(let c=Math.max(NC,l2);c<=h2&&c<NC+SEAM;c++)occ[n*NC+c-NC]=1;
       }
     }
-    const e0=0,e1=NC-1,sp=((s.rain>.5&&!s.mode.blind)||opt.wet?.66:.74)*P.max*STEP/CELL;
+    const e0=0,e1=NC-1,sp=((s.rain>.5&&!s.mode.blind)||opt.wet?.89:1)*this.k('legs')*P.max*STEP/CELL;
     if(s.mode.blind){ // backward pass
       let cur=this.cur.fill(0),nx=this.nxt;for(let c=e0;c<=e1;c++)cur[c]=1;let acc=0;
       for(let n=N-1;n>=0;n--){acc+=sp;const k=acc|0;acc-=k;nx.fill(0);
@@ -930,7 +945,7 @@ class Director{
     let cur=this.cur.fill(0),nx=this.nxt;const px=s.p.x,vx=s.p.vx;
     const c0=Math.floor((px+Math.min(0,vx)*.1-3)/CELL),c1=Math.floor((px+Math.max(0,vx)*.1+3)/CELL);
     for(let c=c0;c<=c1;c++)cur[WR(c)]=1;
-    let acc=0;const react=Math.round((opt.react||.24)/STEP);
+    let acc=0;const react=Math.round((opt.react||this.k('react'))/STEP);
     for(let n=0;n<N;n++){
       let k=0;if(n>=react){acc+=sp;k=acc|0;acc-=k;}
       let count=0;nx.fill(0);
@@ -939,10 +954,31 @@ class Director{
         for(let j=c-k,J=c+k;j<=J;j++)if(cur[WR(j)]){ok=1;break;}
         if(ok){nx[c]=1;count++;}
       }
-      if(count<(n<react+6?1:3))return false;
+      if(count<(n<react+6?1:room))return false;
       const q=cur;cur=nx;nx=q;
     }
     return true;
+  }
+  /* THE SAFETY OFFICER. Every pattern is escapable when it is dropped, but a player can still wander into a corner two patterns make together.
+     Ten times a second this asks: flat out from exactly here, is there any way through? If there is not, and it is early enough that this is
+     the game's doing and not a late reaction, one brick goes. Never the big set pieces, never a brick you simply failed to dodge. */
+  rescue(){
+    const s=this.s,wt=s.wt,near=[];for(const h of s.hz){if(h.safe)continue;const L=s.landT(h)-wt;if(h.type==='ball'?wt>h.t0:L>0&&L<2.3&&(h.st>0||h.t0-wt<1))near.push(h);}
+    if(near.length<2)return null;const t=this.reach(near);if(t<0||t<TUNE.fair.trap)return null;
+    const can=near.filter(h=>!['slab','ball','claw','hunter'].includes(h.type)).sort((a,b)=>s.landT(a)-s.landT(b));
+    for(const h of can){const fam=h.parent||h,rest=near.filter(q=>q!==fam&&q.parent!==fam);if(this.reach(rest)<0)return fam;}
+    return null;
+  }
+  /* from here, at 95% speed: -1 if some route survives, otherwise the moment the last route closes */
+  reach(L){
+    const s=this.s,wt=s.wt,P=TUNE.player;let end=wt;for(const h of L)end=Math.max(end,Math.min(wt+2.3,s.landT(h)));
+    const N=Math.ceil((end-wt)/STEP)+1,occ=this.occR||(this.occR=new Uint8Array(80*NC));occ.fill(0,0,N*NC);
+    for(const h of L){const rad=(h.r||h.hw)-(h.r?1:TUNE.hazardInset)+s.halfW-1,hh=h.r||h.hh,LT=s.landT(h);
+      for(let n=0;n<N;n++){const t=wt+n*STEP;if(t>LT)break;if(hzPos(h,Math.min(t+STEP/2,LT-1e-4),_o)!==1)continue;if(_o.y+hh<-P.h||_o.y-hh>0)continue;
+        for(let c=Math.ceil((_o.x-rad)/CELL);c<=Math.floor((_o.x+rad)/CELL);c++)if(c>-SEAM-1&&c<NC+SEAM)occ[n*NC+WR(c)]=1;}}
+    let cur=this.cur.fill(0),nx=this.nxt,acc=0;cur[WR(Math.floor(s.p.x/CELL))]=1;const sp=(s.rain>.5?.85:.95)*P.max*STEP/CELL;
+    for(let n=0;n<N;n++){let k=0;if(n>=3){acc+=sp;k=acc|0;acc-=k;}let any=0;nx.fill(0);for(let c=0;c<NC;c++){if(occ[n*NC+c])continue;for(let j=c-k;j<=c+k;j++)if(cur[WR(j)]){nx[c]=1;any=1;break;}}if(!any)return n*STEP;const q=cur;cur=nx;nx=q;}
+    return-1;
   }
   /* ── special events ── */
   tryEvent(){
@@ -1012,7 +1048,8 @@ class Director{
 /* ════════ RULES ════════ */
 /* The rulebook: levels, XP, items, contracts, marks, divisions and seasons. Pure logic with no DOM and no clock,
    so the phone and the server run this exact file. The phone uses it to show progress at once; the server's answer is the one that counts. */
-const RULES={ver:2,sim:'w3',season:1};
+/* sim: changes whenever a replay would come out differently. era: which set of world scores a run counts towards */
+const RULES={ver:2,sim:'w4',era:'w3',season:1};
 
 /* ── levels ── */
 const XP={
@@ -4768,7 +4805,7 @@ const INPUT={ptr:new Map(),keys:{l:0,r:0},order:0,axis:0,dl:false,dr:false,held:
 const HUDC={say:null,sayT:0,ban:null,banT:0,bestS:null,nextSay:0,coins:0,cp:0};
 /* Everyone on the link plays the same version. The page knows its own build number, asks which one is newest whenever it is opened,
    brought back to the front or returned to the menu, and swaps itself over when nobody is mid-run. Progress is saved first. */
-const VER='7da0e200e3',UPD={at:0,next:'',busy:false,
+const VER='c31a08dda3',UPD={at:0,next:'',busy:false,
   on(){return/^https?:$/.test(location.protocol)&&/^[0-9a-f]{10}$/.test(VER);},
   async check(force){if(!this.on()||this.busy||!force&&Date.now()-this.at<45000){if(this.next)this.go();return;}this.at=Date.now();try{const r=await fetch('version.txt?t='+Date.now(),{cache:'no-store'});if(!r.ok)return;const v=(await r.text()).trim();if(!/^[0-9a-f]{10}$/.test(v)||v===VER){this.next='';return;}this.next=v;this.go();}catch(e){}},
   back(){this.left=1;this.check(Date.now()-this.at>8000);},
@@ -4911,6 +4948,8 @@ const GAME={state:'load',sim:null,rig:null,set:SAVE_DEF.set,t:0,last:0,acc:0,ts:
       case'itemLand':AUD.play('tick',.14);break;
       case'pigeon':AUD.play('flap',.6);AUD.play('coo',.4,1.1);for(let i=0;i<4;i++)FX.sparkle(e.x,-20,1,'#fff',60);FX.label('PIGEON!',e.x,-60,{size:14,fill:'#dfe6ee'});this.say('pigeon');break;
       case'pop':this.shieldPop(h);break;
+      /* the Safety Officer steps in: whistle, a red card, and one brick fewer */
+      case'rescue':{const y=Math.max(h.py,-560);AUD.play('siren',.35,1.7);AUD.play('shatter',.5,1.15);FX.ring(h.px,y,90,'#ffe27a',.4,9);FX.burst(this.debOf(h),h.px,y,10,150,140,{w:h.hw});FX.dust(h.px,y,6,h.hw,.9);FX.label('HEALTH & SAFETY!',clamp(h.px,110,290),clamp(y,-470,-200),{size:25,fill:'#ffe27a',fill2:'#ff8a1f',life:1.4,ex:3.4,vy:-20});HAP.buzz([14,30,14]);this.petSay('hop');break;}
       case'shieldEnd':AUD.play('pop',.4,.8);FX.ring(e.x,-40,64,'#ffe9a8',.35,5);FX.sparkle(e.x,-44,10,'#ffe27a',160);break;
       case'cleared':for(const q of e.list){if(!['slam','claw','chaos','ghost'].includes(q.type))FX.shatter(hzSprite(q),q.px,q.py,q.tilt||0,170,110);FX.burst(this.debOf(q),q.px,q.py,3,150,130,{});FX.dust(q.px,q.py,2,16,.5);}FX.ring(s.p.x,-40,420,'#fff2cc',.6,14);POST.wave(s.p.x,-40,13,.8,560);POST.ca=.0045;FX.shake(.5);AUD.play('boom',.6,1.4);AUD.play('horn',.3);BACK.react('shock');break;
       case'boxes':HUDC.nextSay=0;this.say('boxes',1);AUD.play('clang',.35,1.2);AUD.play('fanfare',.35,.9);break;
